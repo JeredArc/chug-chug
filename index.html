@@ -634,135 +634,80 @@
 	<script>
 		/*
 		 * IMPORTANT FOR FUTURE AI AGENTS: DO NOT DELETE THIS FUNCTION OR THIS COMMENT.
-		 * Standalone helper to append one entry via WebDAV.
+		 * Standalone helper to append one entry via RESTHeart.
 		 * Designed to run in both browser console and Node-RED/Node context.
+		 * Each entry is its own document, so this is a single PUT: no read, no merge, no conflicts.
 		 */
-		globalThis.addAmountToWebDav = async (amount) => {
-			const CONFIG = {
-				// Keys intentionally aligned with this web app's standard CONFIG values.
-				WEBDAV_DEFAULT_FILE: 'NotSafe/chug-chug-db.json',
-			};
-
+		globalThis.addAmountToRestHeart = async (amount, type) => {
 			const SETUP = {
 				// Everything runtime-specific that is not part of standard app CONFIG.
-				WEBDAV_URL: 'https://example.tld/remote.php/dav/files/USERNAME',
-				WEBDAV_USERNAME: 'USERNAME',
-				WEBDAV_PASSWORD: 'APP_PASSWORD',
-				DEFAULT_TYPE: 'filled',
-				DAY_KEY_PREFIX: 'water_'
+				RESTHEART_COLLECTION_URL: 'https://example.tld/chugchug/entries',
+				RESTHEART_USERNAME: 'USERNAME',
+				RESTHEART_PASSWORD: 'PASSWORD',
+				DEFAULT_TYPE: 'filled'
 			};
 
 			const parsedAmount = Number(amount);
 			if (!isFinite(parsedAmount) || parsedAmount <= 0) {
 				throw new Error('Amount must be a positive number.');
 			}
-
-			const baseUrl = String(SETUP.WEBDAV_URL || '').trim();
-			if (!baseUrl || !SETUP.WEBDAV_USERNAME || !SETUP.WEBDAV_PASSWORD) {
-				throw new Error('Incomplete SETUP: WEBDAV_URL/WEBDAV_USERNAME/WEBDAV_PASSWORD required.');
+			const entryType = type || SETUP.DEFAULT_TYPE;
+			if (entryType !== 'filled' && entryType !== 'drunk') {
+				throw new Error("Type must be 'filled' or 'drunk'.");
 			}
-			const defaultFile = CONFIG.WEBDAV_DEFAULT_FILE.replace(/^\/+/, '');
-			const likelyFile = /\/[^\/]+\.[^\/]+$/.test(baseUrl);
-			const webDavFileUrl = likelyFile ? baseUrl : (baseUrl.endsWith('/') ? baseUrl + defaultFile : `${baseUrl}/${defaultFile}`);
+
+			const collectionUrl = String(SETUP.RESTHEART_COLLECTION_URL || '').trim().replace(/\/+$/, '');
+			if (!collectionUrl || !SETUP.RESTHEART_USERNAME || !SETUP.RESTHEART_PASSWORD) {
+				throw new Error('Incomplete SETUP: RESTHEART_COLLECTION_URL/RESTHEART_USERNAME/RESTHEART_PASSWORD required.');
+			}
 
 			let encodedAuth = '';
 			if (typeof btoa === 'function') {
-				encodedAuth = btoa(`${SETUP.WEBDAV_USERNAME}:${SETUP.WEBDAV_PASSWORD}`);
+				encodedAuth = btoa(`${SETUP.RESTHEART_USERNAME}:${SETUP.RESTHEART_PASSWORD}`);
 			} else if (typeof Buffer !== 'undefined') {
-				encodedAuth = Buffer.from(`${SETUP.WEBDAV_USERNAME}:${SETUP.WEBDAV_PASSWORD}`).toString('base64');
+				encodedAuth = Buffer.from(`${SETUP.RESTHEART_USERNAME}:${SETUP.RESTHEART_PASSWORD}`).toString('base64');
 			} else {
 				throw new Error('No base64 encoder available (btoa/Buffer missing).');
 			}
-			const authHeader = `Basic ${encodedAuth}`;
 
-			let payload = {
-				updatedAt: '',
-				previousUpdatedAt: '',
-				data: {}
-			};
-
-			try {
-				const pullResponse = await fetch(webDavFileUrl, {
-					method: 'GET',
-					headers: {
-						'Authorization': authHeader
-					}
+			let id = '';
+			if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+				id = crypto.randomUUID();
+			} else {
+				id = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+					const r = Math.random() * 16 | 0;
+					return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
 				});
-				if (pullResponse.status !== 404) {
-					if (!pullResponse.ok) {
-						throw new Error(`HTTP ${pullResponse.status}`);
-					}
-					const text = await pullResponse.text();
-					if (text.trim()) {
-						try {
-							const parsed = JSON.parse(text);
-							if (parsed && typeof parsed === 'object' && parsed.data && typeof parsed.data === 'object') {
-								payload = parsed;
-							} else if (parsed && typeof parsed === 'object') {
-								payload = {
-									updatedAt: '',
-									previousUpdatedAt: '',
-									data: parsed
-								};
-							}
-						} catch (e) {
-							throw new Error(`Invalid JSON in WebDAV file (${e.message || 'parse error'})`);
-						}
-					}
-				}
-			} catch (e) {
-				throw new Error(`WebDAV pull failed (${e.message || 'network error'})`);
 			}
 
-			const now = new Date();
-			const dayKey = `${SETUP.DAY_KEY_PREFIX}${now.getFullYear()}_${now.getMonth() + 1}_${now.getDate()}`;
-			let entries = [];
-			try {
-				entries = JSON.parse(payload.data[dayKey] || '[]');
-			} catch (e) {
-				entries = [];
-			}
-			entries.push({
-				time: now.toISOString(),
+			const doc = {
+				time: new Date().toISOString(),
 				amount: parsedAmount,
-				type: SETUP.DEFAULT_TYPE
-			});
-			entries.sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
-			payload.data[dayKey] = JSON.stringify(entries);
-
-			const sortedData = {};
-			Object.keys(payload.data).sort().forEach(key => {
-				sortedData[key] = payload.data[key];
-			});
-
-			payload = {
-				previousUpdatedAt: payload.updatedAt || '',
-				updatedAt: new Date().toISOString(),
-				data: sortedData
+				type: entryType
 			};
 
 			try {
-				const pushResponse = await fetch(webDavFileUrl, {
+				const response = await fetch(`${collectionUrl}/${encodeURIComponent(id)}`, {
 					method: 'PUT',
 					headers: {
-						'Authorization': authHeader,
+						'Authorization': `Basic ${encodedAuth}`,
 						'Content-Type': 'application/json'
 					},
-					body: JSON.stringify(payload)
+					body: JSON.stringify(doc)
 				});
-				if (!pushResponse.ok) {
-					throw new Error(`HTTP ${pushResponse.status}`);
+				if (!response.ok) {
+					throw new Error(`HTTP ${response.status}`);
 				}
 			} catch (e) {
-				throw new Error(`WebDAV push failed (${e.message || 'network error'})`);
+				throw new Error(`RESTHeart push failed (${e.message || 'network error'})`);
 			}
 
-			return payload;
+			return { _id: id, ...doc };
 		};
 
 		// App Constants
 		window.CONFIG = {
-			// Data Management
+			// Data Management (local cache only, the server keeps everything)
 			MAX_AGE_DAYS: 100,
 			
 			// Amount Presets (in liters)
@@ -774,11 +719,12 @@
 			DAY_START_HOUR: 4,
 			DATETIME_SHIFT_MINUTES: 30,
 			RECENT_ENTRY_FADE_MS: 8000,
-			WEBDAV_SETTINGS_KEY: 'webdav_settings',
-			WEBDAV_UPDATED_AT_KEY: 'webdav_updated_at',
-			WEBDAV_PREVIOUS_UPDATED_AT_KEY: 'webdav_previous_updated_at',
-			WEBDAV_DEFAULT_FILE: 'NotSafe/chug-chug-db.json',
-			WEBDAV_SYNC_INTERVAL_MS: 5000,
+			RESTHEART_SETTINGS_KEY: 'restheart_settings',
+			RESTHEART_PAGE_SIZE: 1000,
+			PENDING_OPS_KEY: 'chug_pending_ops',
+			STORAGE_VERSION_KEY: 'chug_storage_version',
+			STORAGE_VERSION: '2-restheart',
+			SYNC_INTERVAL_MS: 5000,
 			
 			// Amount Formatting
 			formatAmount: (amount) => {
@@ -865,35 +811,39 @@
 				this.currentAmountBeforeEdit = null;
 				this.recentSubmittedEntry = null;
 				this.recentSubmittedEntryTimeout = null;
-				this.webDavSettings = this.getWebDavSettings();
-				this.webDavPollTimer = null;
-				this.webDavPushTimer = null;
-				this.webDavPullInFlight = false;
-				this.webDavPullPending = false;
-				this.webDavLifecycleListenersInstalled = false;
+				this.migrateLocalStorage();
+				this.syncSettings = this.getSyncSettings();
+				this.syncPollTimer = null;
+				this.flushTimer = null;
+				this.pullInFlight = false;
+				this.pullPending = false;
+				this.flushInFlight = false;
+				this.flushPending = false;
+				this.localChangeSeq = 0;
+				this.collectionCreateAttempted = false;
+				this.lifecycleListenersInstalled = false;
 				this.globalErrorListenersInstalled = false;
 				this.syncSuccessIndicatorTimeout = null;
-				this.isApplyingRemoteData = false;
 				this.syncErrors = [];
 				this.globalErrors = [];
 				this.syncDebug = {
 					pullAttempts: 0,
 					pullSuccesses: 0,
 					pullApplies: 0,
-					pullSkipsSameUpdatedAt: 0,
+					pullNoChange: 0,
 					pullSkipsWhileEditing: 0,
+					pullDiscardedStale: 0,
 					pullSkipsInvalidPayload: 0,
 					pullSkippedInFlight: 0,
 					pullHttp404: 0,
-					pullEmptyBody: 0,
-					pushAttempts: 0,
-					pushSuccesses: 0,
+					opAttempts: 0,
+					opSuccesses: 0,
 					lastPullStartedAt: '',
 					lastPullFinishedAt: '',
 					lastPullAppliedAt: '',
-					lastPullRemoteUpdatedAt: '',
-					lastPullLocalUpdatedAtBeforeCheck: '',
-					lastApplyReason: '',
+					lastPullRange: '',
+					lastPullDocCount: 0,
+					lastFlushAt: '',
 					lastError: '',
 					recentEvents: []
 				};
@@ -902,14 +852,14 @@
 				this.entryDateIsSet = false;
 				this.currentAmount = this.getLastAmount();
 				this.cursorIndex = this.currentAmount ? CONFIG.formatAmount(this.currentAmount).length : 0;
-				this.ensureWebDavSettings();
+				this.ensureSyncSettings();
 				
 				// Load and cleanup data
 				this.cleanup();
 				
 				// Initialize UI
 				this.initializeUI();
-				this.initializeWebDavSync();
+				this.initializeSync();
 				
 				// Start time update
 				this.startTimeUpdate();
@@ -950,14 +900,31 @@
 
 			saveLastAmount(amount) {
 				localStorage.setItem('water_last_amount', CONFIG.formatAmount(amount));
-				if (!this.isApplyingRemoteData) {
-					this.scheduleWebDavPush();
-				}
 			}
 
-			getWebDavSettings() {
+			// One-time switch from the old WebDAV storage: the old local cache and settings are dropped.
+			migrateLocalStorage() {
+				if (localStorage.getItem(CONFIG.STORAGE_VERSION_KEY) === CONFIG.STORAGE_VERSION) {
+					return;
+				}
+				const keysToRemove = [];
+				for (let i = 0; i < localStorage.length; i++) {
+					const key = localStorage.key(i);
+					if (!key) {
+						continue;
+					}
+					if ((key.startsWith('water_') && key !== 'water_last_amount') || key.startsWith('webdav_')) {
+						keysToRemove.push(key);
+					}
+				}
+				keysToRemove.forEach(key => localStorage.removeItem(key));
+				localStorage.removeItem(CONFIG.PENDING_OPS_KEY);
+				localStorage.setItem(CONFIG.STORAGE_VERSION_KEY, CONFIG.STORAGE_VERSION);
+			}
+
+			getSyncSettings() {
 				try {
-					const raw = localStorage.getItem(CONFIG.WEBDAV_SETTINGS_KEY);
+					const raw = localStorage.getItem(CONFIG.RESTHEART_SETTINGS_KEY);
 					if (!raw) {
 						return null;
 					}
@@ -971,29 +938,30 @@
 				}
 			}
 
-			saveWebDavSettings(settings) {
-				localStorage.setItem(CONFIG.WEBDAV_SETTINGS_KEY, JSON.stringify(settings));
-				this.webDavSettings = settings;
+			saveSyncSettings(settings) {
+				localStorage.setItem(CONFIG.RESTHEART_SETTINGS_KEY, JSON.stringify(settings));
+				this.syncSettings = settings;
+				this.collectionCreateAttempted = false;
 			}
 
-			promptWebDavSettings(existingSettings = null) {
+			promptSyncSettings(existingSettings = null) {
 				const current = existingSettings || {};
-				const url = prompt('WebDAV URL', current.url || '');
+				const url = prompt('RESTHeart collection URL (e.g. https://host/chugchug/entries)', current.url || '');
 				if (url === null) {
 					return null;
 				}
-				const username = prompt('WebDAV username', current.username || '');
+				const username = prompt('RESTHeart username', current.username || '');
 				if (username === null) {
 					return null;
 				}
-				const password = prompt('WebDAV password', current.password || '');
+				const password = prompt('RESTHeart password', current.password || '');
 				if (password === null) {
 					return null;
 				}
-				const trimmedUrl = url.trim();
+				const trimmedUrl = url.trim().replace(/\/+$/, '');
 				const trimmedUsername = username.trim();
 				if (!trimmedUrl || !trimmedUsername || !password) {
-					alert('WebDAV settings were not saved. Please provide URL, username, and password.');
+					alert('RESTHeart settings were not saved. Please provide URL, username, and password.');
 					return null;
 				}
 				return {
@@ -1003,101 +971,91 @@
 				};
 			}
 
-			ensureWebDavSettings() {
-				if (this.webDavSettings) {
+			ensureSyncSettings() {
+				if (this.syncSettings) {
 					return;
 				}
-				const settings = this.promptWebDavSettings();
+				const settings = this.promptSyncSettings();
 				if (settings) {
-					this.saveWebDavSettings(settings);
+					this.saveSyncSettings(settings);
 				}
 			}
 
-			getWebDavFileUrl() {
-				if (!this.webDavSettings || !this.webDavSettings.url) {
+			getCollectionUrl() {
+				if (!this.syncSettings || !this.syncSettings.url) {
 					return '';
 				}
-				const baseUrl = this.webDavSettings.url.trim();
-				const defaultFile = CONFIG.WEBDAV_DEFAULT_FILE.replace(/^\/+/, '');
-				const likelyFile = /\/[^\/]+\.[^\/]+$/.test(baseUrl);
-				if (likelyFile) {
-					return baseUrl;
-				}
-				if (baseUrl.endsWith('/')) {
-					return baseUrl + defaultFile;
-				}
-				return `${baseUrl}/${defaultFile}`;
+				return this.syncSettings.url.trim().replace(/\/+$/, '');
 			}
 
-			getWebDavAuthHeader() {
-				if (!this.webDavSettings) {
+			getDocumentUrl(id) {
+				return `${this.getCollectionUrl()}/${encodeURIComponent(id)}`;
+			}
+
+			getAuthHeader() {
+				if (!this.syncSettings) {
 					return '';
 				}
-				return `Basic ${btoa(`${this.webDavSettings.username}:${this.webDavSettings.password}`)}`;
+				return `Basic ${btoa(`${this.syncSettings.username}:${this.syncSettings.password}`)}`;
 			}
 
-			getWaterDataSnapshot() {
-				const data = {};
-				const keys = [];
-				for (let i = 0; i < localStorage.length; i++) {
-					const key = localStorage.key(i);
-					if (key && key.startsWith('water_') && key !== 'water_last_amount') {
-						keys.push(key);
+			restFetch(url, options = {}) {
+				return fetch(url, {
+					...options,
+					cache: 'no-store',
+					headers: {
+						'Authorization': this.getAuthHeader(),
+						...(options.headers || {})
 					}
-				}
-				keys.sort().forEach(key => {
-					data[key] = localStorage.getItem(key);
-				});
-				return data;
-			}
-
-			setWaterDataSnapshot(data) {
-				const keysToRemove = [];
-				for (let i = 0; i < localStorage.length; i++) {
-					const key = localStorage.key(i);
-					if (key && key.startsWith('water_') && key !== 'water_last_amount') {
-						keysToRemove.push(key);
-					}
-				}
-				keysToRemove.forEach(key => localStorage.removeItem(key));
-				Object.keys(data || {}).forEach(key => {
-					localStorage.setItem(key, String(data[key]));
 				});
 			}
 
-			getLocalWebDavUpdatedAt() {
-				return localStorage.getItem(CONFIG.WEBDAV_UPDATED_AT_KEY) || '';
+			generateId() {
+				if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+					return crypto.randomUUID();
+				}
+				// Fallback for non-secure contexts (e.g. plain http), where randomUUID is unavailable.
+				const bytes = new Uint8Array(16);
+				crypto.getRandomValues(bytes);
+				bytes[6] = (bytes[6] & 0x0f) | 0x40;
+				bytes[8] = (bytes[8] & 0x3f) | 0x80;
+				const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+				return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 			}
 
-			setLocalWebDavUpdatedAt(updatedAt) {
-				if (updatedAt) {
-					localStorage.setItem(CONFIG.WEBDAV_UPDATED_AT_KEY, updatedAt);
+			// Pending operations: local changes not yet confirmed by the server (survive reloads/offline).
+			getPendingOps() {
+				try {
+					const parsed = JSON.parse(localStorage.getItem(CONFIG.PENDING_OPS_KEY) || '[]');
+					return Array.isArray(parsed) ? parsed : [];
+				} catch (e) {
+					return [];
 				}
 			}
 
-			// Currently not used by UI logic; kept for possible diagnostics/conflict tracing.
-			getLocalWebDavPreviousUpdatedAt() {
-				return localStorage.getItem(CONFIG.WEBDAV_PREVIOUS_UPDATED_AT_KEY) || '';
-			}
-
-			setLocalWebDavPreviousUpdatedAt(previousUpdatedAt) {
-				if (previousUpdatedAt) {
-					localStorage.setItem(CONFIG.WEBDAV_PREVIOUS_UPDATED_AT_KEY, previousUpdatedAt);
+			savePendingOps(ops) {
+				if (ops.length) {
+					localStorage.setItem(CONFIG.PENDING_OPS_KEY, JSON.stringify(ops));
+				} else {
+					localStorage.removeItem(CONFIG.PENDING_OPS_KEY);
 				}
 			}
 
-			normalizeRemotePayload(payload) {
-				if (!payload || typeof payload !== 'object') {
-					return null;
+			enqueueOp(op) {
+				const ops = this.getPendingOps();
+				ops.push({ opId: this.generateId(), ...op });
+				this.savePendingOps(ops);
+				this.localChangeSeq++;
+				this.scheduleFlush();
+			}
+
+			removePendingOp(opId) {
+				const ops = this.getPendingOps();
+				const index = ops.findIndex(o => o.opId === opId);
+				if (index >= 0) {
+					ops.splice(index, 1);
+					this.savePendingOps(ops);
 				}
-				if (payload.data && typeof payload.data === 'object') {
-					return payload;
-				}
-				return {
-					updatedAt: '',
-					previousUpdatedAt: '',
-					data: payload
-				};
 			}
 
 			addSyncError(message) {
@@ -1155,23 +1113,25 @@
 				const debug = this.syncDebug;
 				const lines = [
 					'Sync debug info',
+					`collection: ${this.getCollectionUrl() || '-'}`,
+					`pending ops: ${this.getPendingOps().length}`,
 					`pull attempts: ${debug.pullAttempts}`,
 					`pull successes: ${debug.pullSuccesses}`,
-					`pull applies: ${debug.pullApplies}`,
-					`pull skipped (same updatedAt): ${debug.pullSkipsSameUpdatedAt}`,
+					`pull applies (changed): ${debug.pullApplies}`,
+					`pull no change: ${debug.pullNoChange}`,
 					`pull skipped (editing): ${debug.pullSkipsWhileEditing}`,
+					`pull discarded (local change meanwhile): ${debug.pullDiscardedStale}`,
 					`pull skipped (invalid payload): ${debug.pullSkipsInvalidPayload}`,
 					`pull skipped (in flight): ${debug.pullSkippedInFlight}`,
 					`pull 404: ${debug.pullHttp404}`,
-					`pull empty body: ${debug.pullEmptyBody}`,
-					`push attempts: ${debug.pushAttempts}`,
-					`push successes: ${debug.pushSuccesses}`,
+					`op attempts: ${debug.opAttempts}`,
+					`op successes: ${debug.opSuccesses}`,
 					`last pull started: ${debug.lastPullStartedAt || '-'}`,
 					`last pull finished: ${debug.lastPullFinishedAt || '-'}`,
 					`last pull applied: ${debug.lastPullAppliedAt || '-'}`,
-					`last remote updatedAt: ${debug.lastPullRemoteUpdatedAt || '-'}`,
-					`last local updatedAt before check: ${debug.lastPullLocalUpdatedAtBeforeCheck || '-'}`,
-					`last apply reason: ${debug.lastApplyReason || '-'}`,
+					`last pull range: ${debug.lastPullRange || '-'}`,
+					`last pull doc count: ${debug.lastPullDocCount}`,
+					`last flush: ${debug.lastFlushAt || '-'}`,
 					`last error: ${debug.lastError || '-'}`,
 					`global errors captured: ${this.globalErrors.length}`,
 					'',
@@ -1229,198 +1189,317 @@
 			}
 
 			installLifecycleSyncListeners() {
-				if (this.webDavLifecycleListenersInstalled) {
+				if (this.lifecycleListenersInstalled) {
 					return;
 				}
-				const triggerPull = (reason) => {
-					this.addSyncDebugEvent(`lifecycle pull trigger (${reason})`);
-					this.pullFromWebDav(false);
+				const trigger = (reason) => {
+					this.addSyncDebugEvent(`lifecycle sync trigger (${reason})`);
+					this.syncNow();
 				};
 				document.addEventListener('visibilitychange', () => {
 					if (document.visibilityState === 'visible') {
-						triggerPull('visibilitychange');
+						trigger('visibilitychange');
 					}
 				});
 				window.addEventListener('pageshow', () => {
-					triggerPull('pageshow');
+					trigger('pageshow');
 				});
 				window.addEventListener('focus', () => {
-					triggerPull('focus');
+					trigger('focus');
 				});
 				window.addEventListener('online', () => {
-					triggerPull('online');
+					trigger('online');
 				});
-				this.webDavLifecycleListenersInstalled = true;
+				this.lifecycleListenersInstalled = true;
 			}
 
-			async pullFromWebDav(createIfMissing = false) {
-				if (!this.webDavSettings) {
-					this.addSyncDebugEvent('pull skipped (missing settings)');
+			// Calendar days needed to render the visible week (Sunday..Saturday plus the
+			// following day, because entries before DAY_START_HOUR belong to the previous day).
+			getSyncDays() {
+				const days = this.getWeekDates(this.currentDate).map(d => {
+					const day = new Date(d);
+					day.setHours(0, 0, 0, 0);
+					return day;
+				});
+				const extra = new Date(days[days.length - 1]);
+				extra.setDate(extra.getDate() + 1);
+				days.push(extra);
+				return days;
+			}
+
+			docToEntry(doc) {
+				if (!doc || typeof doc !== 'object') {
+					return null;
+				}
+				const id = typeof doc._id === 'string' ? doc._id : (doc._id && doc._id.$oid);
+				const time = typeof doc.time === 'string' ? doc.time : (doc.time && doc.time.$date);
+				const amount = Number(doc.amount);
+				if (!id || !time || isNaN(new Date(time).getTime()) || !isFinite(amount) || (doc.type !== 'filled' && doc.type !== 'drunk')) {
+					return null;
+				}
+				return { id, time: new Date(time).toISOString(), amount, type: doc.type };
+			}
+
+			extractDocs(body) {
+				if (Array.isArray(body)) {
+					return body;
+				}
+				// HAL representation (older RESTHeart versions or rep=hal)
+				if (body && body._embedded) {
+					if (Array.isArray(body._embedded)) {
+						return body._embedded;
+					}
+					if (Array.isArray(body._embedded['rh:doc'])) {
+						return body._embedded['rh:doc'];
+					}
+					return [];
+				}
+				return null;
+			}
+
+			sortEntries(entries) {
+				return entries.sort((a, b) => {
+					const diff = new Date(a.time).getTime() - new Date(b.time).getTime();
+					if (diff !== 0) {
+						return diff;
+					}
+					return String(a.id || '').localeCompare(String(b.id || ''));
+				});
+			}
+
+			async tryCreateCollection() {
+				if (this.collectionCreateAttempted) {
 					return;
 				}
-				if (this.webDavPullInFlight) {
-					this.webDavPullPending = true;
+				this.collectionCreateAttempted = true;
+				try {
+					const response = await this.restFetch(this.getCollectionUrl(), {
+						method: 'PUT',
+						headers: { 'Content-Type': 'application/json' },
+						body: '{}'
+					});
+					if (response.ok) {
+						this.addSyncDebugEvent('collection created');
+						this.pullPending = true;
+					} else {
+						this.addSyncError(`Collection not found and could not be created (HTTP ${response.status})`);
+					}
+				} catch (e) {
+					this.addSyncError(`Collection not found and could not be created (${e.message || 'network error'})`);
+				}
+			}
+
+			async pullFromServer() {
+				if (!this.syncSettings) {
+					return;
+				}
+				if (this.pullInFlight) {
+					this.pullPending = true;
 					this.syncDebug.pullSkippedInFlight++;
-					this.addSyncDebugEvent('pull skipped (in flight), marked pending');
 					return;
 				}
-				this.webDavPullInFlight = true;
+				this.pullInFlight = true;
+				const seqAtStart = this.localChangeSeq;
+				const days = this.getSyncDays();
+				const rangeStart = days[0];
+				const rangeEnd = new Date(days[days.length - 1]);
+				rangeEnd.setDate(rangeEnd.getDate() + 1);
 				this.syncDebug.pullAttempts++;
 				this.syncDebug.lastPullStartedAt = new Date().toISOString();
-				this.addSyncDebugEvent(`pull start${createIfMissing ? ' (createIfMissing)' : ''}`);
+				this.syncDebug.lastPullRange = `${rangeStart.toISOString()} – ${rangeEnd.toISOString()}`;
 				try {
-					const fileUrl = this.getWebDavFileUrl();
-					const urlWithCacheBypass = `${fileUrl}${fileUrl.includes('?') ? '&' : '?'}_ts=${Date.now()}`;
-					const response = await fetch(urlWithCacheBypass, {
-						method: 'GET',
-						cache: 'no-store',
-						headers: {
-							'Authorization': this.getWebDavAuthHeader(),
-							'Cache-Control': 'no-cache',
-							'Pragma': 'no-cache'
-						}
-					});
+					const filter = { time: { $gte: rangeStart.toISOString(), $lt: rangeEnd.toISOString() } };
+					const url = `${this.getCollectionUrl()}?filter=${encodeURIComponent(JSON.stringify(filter))}` +
+						`&sort=${encodeURIComponent('{"time":1}')}&pagesize=${CONFIG.RESTHEART_PAGE_SIZE}`;
+					const response = await this.restFetch(url, { method: 'GET' });
 					if (response.status === 404) {
 						this.syncDebug.pullHttp404++;
-						this.addSyncDebugEvent('pull result 404');
-						if (createIfMissing) {
-							this.scheduleWebDavPush(true);
-							this.addSyncDebugEvent('scheduled immediate push because file missing');
-						}
+						this.setSyncDebugError('pull 404 (collection missing?)');
+						await this.tryCreateCollection();
 						return;
 					}
 					if (!response.ok) {
-						this.addSyncError(`WebDAV pull failed with HTTP ${response.status}`);
+						this.addSyncError(`RESTHeart pull failed with HTTP ${response.status}`);
 						this.setSyncDebugError(`pull HTTP ${response.status}`);
 						return;
 					}
-					this.syncDebug.pullSuccesses++;
-					this.flashSyncSuccessIndicator();
-					const text = await response.text();
-					if (!text.trim()) {
-						this.syncDebug.pullEmptyBody++;
-						this.addSyncDebugEvent('pull success with empty body');
-						return;
-					}
-					const parsed = JSON.parse(text);
-					const payload = this.normalizeRemotePayload(parsed);
-					if (!payload || !payload.data) {
+					const docs = this.extractDocs(await response.json());
+					if (!docs) {
 						this.syncDebug.pullSkipsInvalidPayload++;
 						this.addSyncDebugEvent('pull skipped (invalid payload)');
 						return;
 					}
+					this.syncDebug.pullSuccesses++;
+					this.syncDebug.lastPullDocCount = docs.length;
+					this.flashSyncSuccessIndicator();
+					if (docs.length >= CONFIG.RESTHEART_PAGE_SIZE) {
+						this.addSyncError(`Pull returned ${docs.length} documents (page size limit), some may be missing`);
+					}
 					if (this.selectedEntry) {
+						// Entry indices must stay stable while editing.
 						this.syncDebug.pullSkipsWhileEditing++;
-						this.addSyncDebugEvent('pull skipped (currently editing)');
 						return;
 					}
-					const remoteUpdatedAt = payload.updatedAt || '';
-					const localUpdatedAt = this.getLocalWebDavUpdatedAt();
-					this.syncDebug.lastPullRemoteUpdatedAt = remoteUpdatedAt;
-					this.syncDebug.lastPullLocalUpdatedAtBeforeCheck = localUpdatedAt;
-					if (remoteUpdatedAt && remoteUpdatedAt === localUpdatedAt) {
-						this.syncDebug.pullSkipsSameUpdatedAt++;
-						this.addSyncDebugEvent(`pull skipped (same updatedAt ${remoteUpdatedAt})`);
+					if (this.localChangeSeq !== seqAtStart) {
+						// A local change or confirmed upload happened meanwhile; this result may be outdated.
+						this.syncDebug.pullDiscardedStale++;
+						this.pullPending = true;
 						return;
 					}
-					this.isApplyingRemoteData = true;
-					this.setWaterDataSnapshot(payload.data);
-					this.setLocalWebDavUpdatedAt(remoteUpdatedAt);
-					this.currentAmount = this.getLastAmount();
-					this.cursorIndex = this.currentAmount ? CONFIG.formatAmount(this.currentAmount).length : 0;
-					this.updateDateTimeInput();
-					this.updateAmountDisplay();
-					this.updateUI();
-					this.syncDebug.pullApplies++;
-					this.syncDebug.lastPullAppliedAt = new Date().toISOString();
-					this.syncDebug.lastApplyReason = remoteUpdatedAt ? 'remote updatedAt differs' : 'remote has no updatedAt';
-					this.addSyncDebugEvent(`pull applied (${this.syncDebug.lastApplyReason})`);
-					this.isApplyingRemoteData = false;
+					if (this.applyServerEntries(days, docs)) {
+						this.syncDebug.pullApplies++;
+						this.syncDebug.lastPullAppliedAt = new Date().toISOString();
+						this.addSyncDebugEvent(`pull applied (${docs.length} docs)`);
+						this.updateUI();
+					} else {
+						this.syncDebug.pullNoChange++;
+					}
 				} catch (e) {
-					console.error('WebDAV pull failed:', e);
-					this.addSyncError(`WebDAV pull failed (${e.message || 'network error'})`);
+					console.error('RESTHeart pull failed:', e);
+					this.addSyncError(`RESTHeart pull failed (${e.message || 'network error'})`);
 					this.setSyncDebugError(`pull failed (${e.message || 'network error'})`);
-					this.isApplyingRemoteData = false;
 				} finally {
 					this.syncDebug.lastPullFinishedAt = new Date().toISOString();
-					this.webDavPullInFlight = false;
-					if (this.webDavPullPending) {
-						this.webDavPullPending = false;
-						this.addSyncDebugEvent('running pending pull now');
-						this.pullFromWebDav(false);
+					this.pullInFlight = false;
+					if (this.pullPending) {
+						this.pullPending = false;
+						this.pullFromServer();
 					}
 				}
 			}
 
-			async pushToWebDav() {
-				if (!this.webDavSettings) {
+			// Replaces the local cache of the given calendar days with the server state,
+			// with not-yet-uploaded local changes applied on top. Returns true if anything changed.
+			applyServerEntries(days, docs) {
+				const byKey = {};
+				days.forEach(day => {
+					byKey[this.getStorageKey(day)] = [];
+				});
+				const addToDay = (entry) => {
+					const key = this.getStorageKey(new Date(entry.time));
+					if (byKey[key] && !byKey[key].some(e => e.id === entry.id)) {
+						byKey[key].push(entry);
+					}
+				};
+				docs.forEach(doc => {
+					const entry = this.docToEntry(doc);
+					if (entry) {
+						addToDay(entry);
+					}
+				});
+				const ops = this.getPendingOps();
+				const deletedIds = new Set(ops.filter(o => o.op === 'delete').map(o => o.id));
+				ops.filter(o => o.op === 'put').forEach(o => {
+					const entry = this.docToEntry({ _id: o.id, ...o.doc });
+					if (entry) {
+						addToDay(entry);
+					}
+				});
+
+				let changed = false;
+				Object.keys(byKey).forEach(key => {
+					const entries = this.sortEntries(byKey[key].filter(e => !deletedIds.has(e.id)));
+					const json = entries.length ? JSON.stringify(entries) : null;
+					if (localStorage.getItem(key) !== json) {
+						changed = true;
+						if (json === null) {
+							localStorage.removeItem(key);
+						} else {
+							localStorage.setItem(key, json);
+						}
+					}
+				});
+				return changed;
+			}
+
+			async flushPendingOps() {
+				if (!this.syncSettings) {
 					return;
 				}
-				this.syncDebug.pushAttempts++;
-				const currentUpdatedAt = this.getLocalWebDavUpdatedAt();
-				const payload = {
-					previousUpdatedAt: currentUpdatedAt,
-					updatedAt: new Date().toISOString(),
-					data: this.getWaterDataSnapshot()
-				};
+				if (this.flushInFlight) {
+					this.flushPending = true;
+					return;
+				}
+				this.flushInFlight = true;
 				try {
-					const response = await fetch(this.getWebDavFileUrl(), {
-						method: 'PUT',
-						headers: {
-							'Authorization': this.getWebDavAuthHeader(),
-							'Content-Type': 'application/json'
-						},
-						body: JSON.stringify(payload)
-					});
-					if (response.ok) {
-						this.syncDebug.pushSuccesses++;
-						this.addSyncDebugEvent(`push success (${payload.updatedAt})`);
-						this.setLocalWebDavPreviousUpdatedAt(payload.previousUpdatedAt);
-						this.setLocalWebDavUpdatedAt(payload.updatedAt);
-					} else {
-						this.addSyncError(`WebDAV push failed with HTTP ${response.status}`);
-						this.setSyncDebugError(`push HTTP ${response.status}`);
+					let ops = this.getPendingOps();
+					while (ops.length) {
+						const op = ops[0];
+						this.syncDebug.opAttempts++;
+						let response;
+						if (op.op === 'put') {
+							response = await this.restFetch(this.getDocumentUrl(op.id), {
+								method: 'PUT',
+								headers: { 'Content-Type': 'application/json' },
+								body: JSON.stringify(op.doc)
+							});
+						} else {
+							response = await this.restFetch(this.getDocumentUrl(op.id), { method: 'DELETE' });
+						}
+						const ok = response.ok || (op.op === 'delete' && response.status === 404);
+						if (!ok) {
+							this.addSyncError(`RESTHeart ${op.op} failed with HTTP ${response.status} (will retry)`);
+							this.setSyncDebugError(`${op.op} HTTP ${response.status}`);
+							break;
+						}
+						this.removePendingOp(op.opId);
+						this.localChangeSeq++;
+						this.syncDebug.opSuccesses++;
+						this.syncDebug.lastFlushAt = new Date().toISOString();
+						this.addSyncDebugEvent(`${op.op} ok (${op.id})`);
+						ops = this.getPendingOps();
 					}
 				} catch (e) {
-					console.error('WebDAV push failed:', e);
-					this.addSyncError(`WebDAV push failed (${e.message || 'network error'})`);
+					console.error('RESTHeart push failed:', e);
+					this.addSyncError(`RESTHeart push failed (${e.message || 'network error'}, will retry)`);
 					this.setSyncDebugError(`push failed (${e.message || 'network error'})`);
+				} finally {
+					this.flushInFlight = false;
+					if (this.flushPending) {
+						this.flushPending = false;
+						this.flushPendingOps();
+					}
 				}
 			}
 
-			scheduleWebDavPush(immediate = false) {
-				if (!this.webDavSettings) {
+			scheduleFlush(immediate = false) {
+				if (!this.syncSettings) {
 					return;
 				}
-				if (this.webDavPushTimer) {
-					clearTimeout(this.webDavPushTimer);
+				if (this.flushTimer) {
+					clearTimeout(this.flushTimer);
 				}
-				this.webDavPushTimer = setTimeout(() => {
-					this.webDavPushTimer = null;
-					this.pushToWebDav();
-				}, immediate ? 0 : 500);
+				this.flushTimer = setTimeout(() => {
+					this.flushTimer = null;
+					this.flushPendingOps();
+				}, immediate ? 0 : 300);
 			}
 
-			initializeWebDavSync(restart = false) {
-				if (restart && this.webDavPollTimer) {
-					clearInterval(this.webDavPollTimer);
-					this.webDavPollTimer = null;
+			async syncNow() {
+				await this.flushPendingOps();
+				await this.pullFromServer();
+			}
+
+			initializeSync(restart = false) {
+				if (restart && this.syncPollTimer) {
+					clearInterval(this.syncPollTimer);
+					this.syncPollTimer = null;
 				}
-				if (!this.webDavSettings || this.webDavPollTimer) {
+				if (!this.syncSettings || this.syncPollTimer) {
 					return;
 				}
 				this.installLifecycleSyncListeners();
-				this.pullFromWebDav(true);
-				this.webDavPollTimer = setInterval(() => {
-					this.pullFromWebDav(false);
-				}, CONFIG.WEBDAV_SYNC_INTERVAL_MS);
+				this.syncNow();
+				this.syncPollTimer = setInterval(() => {
+					this.syncNow();
+				}, CONFIG.SYNC_INTERVAL_MS);
 			}
 
-			// Data Storage
+			// Data Storage (local cache, the server is the source of truth)
 			getStorageKey(date) {
 				return `water_${date.getFullYear()}_${date.getMonth() + 1}_${date.getDate()}`;
 			}
-			
+
 			getEntries(date, raw=false) { // for a calendar date, not a day date (which starts at DAY_START_HOUR)
 				const key = this.getStorageKey(date);
 				const stored = localStorage.getItem(key);
@@ -1440,54 +1519,57 @@
 					return [];
 				}
 			}
-			
+
 			saveEntries(date, entries) {
-				const json = JSON.stringify(entries);
+				const json = JSON.stringify(this.sortEntries(entries));
 				const key = this.getStorageKey(date);
 				if(json === '[]') {
 					localStorage.removeItem(key);
 				} else {
 					localStorage.setItem(key, json);
 				}
-				if (!this.isApplyingRemoteData) {
-					this.scheduleWebDavPush();
-				}
 			}
-			
+
+			// Only trims the local cache; data on the server is kept forever.
 			cleanup() {
 				const cutoff = new Date();
 				cutoff.setDate(cutoff.getDate() - CONFIG.MAX_AGE_DAYS);
-				
+				const keysToRemove = [];
 				for (let i = 0; i < localStorage.length; i++) {
 					const key = localStorage.key(i);
-					if (key.startsWith('water_')) {
-						const [_, year, month, day] = key.split('_').map(Number);
-						const date = new Date(year, month - 1, day);
+					const match = key && key.match(/^water_(\d+)_(\d+)_(\d+)$/);
+					if (match) {
+						const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
 						if (date < cutoff) {
-							localStorage.removeItem(key);
+							keysToRemove.push(key);
 						}
 					}
 				}
+				keysToRemove.forEach(key => localStorage.removeItem(key));
 			}
-			
+
 			// Entry Management, stored by calendar date, not day date
 			addEntry(date, amount, type) {
-				const entries = this.getEntries(date, true);
-				entries.push({
+				const id = this.generateId();
+				const doc = {
 					time: date.toISOString(),
 					amount: Number(amount),
 					type // 'filled' or 'drunk'
-				});
-				entries.sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
+				};
+				const entries = this.getEntries(date, true);
+				entries.push({ id, ...doc });
 				this.saveEntries(date, entries);
+				this.enqueueOp({ op: 'put', id, doc });
 			}
-			
+
 			deleteEntry(date, entryIndex) {
 				const entries = this.getEntries(date, true);
-				entries.splice(entryIndex, 1);
+				const [removed] = entries.splice(entryIndex, 1);
 				this.saveEntries(date, entries);
+				if (removed && removed.id) {
+					this.enqueueOp({ op: 'delete', id: removed.id });
+				}
 			}
-			
 			// Read entries for a day date, starting at DAY_START_HOUR
 			getDayEntries(date) {
 				const strippedDate = new Date(date);
@@ -1524,11 +1606,13 @@
 				document.getElementById('prevWeek').addEventListener('click', () => {
 					this.currentDate.setDate(this.currentDate.getDate() - 7);
 					this.updateUI();
+					this.pullFromServer();
 				});
 				
 				document.getElementById('nextWeek').addEventListener('click', () => {
 					this.currentDate.setDate(this.currentDate.getDate() + 7);
 					this.updateUI();
+					this.pullFromServer();
 				});
 
 				document.getElementById('editSettings').addEventListener('click', () => {
@@ -1537,10 +1621,10 @@
 						alert(`Sync errors:\n\n${errors.join('\n')}`);
 						return;
 					}
-					const settings = this.promptWebDavSettings(this.webDavSettings);
+					const settings = this.promptSyncSettings(this.syncSettings);
 					if (settings) {
-						this.saveWebDavSettings(settings);
-						this.initializeWebDavSync(true);
+						this.saveSyncSettings(settings);
+						this.initializeSync(true);
 					}
 				});
 				document.getElementById('syncDebug').addEventListener('click', () => {
@@ -1551,6 +1635,7 @@
 				document.getElementById('currentWeek').addEventListener('click', () => {
 					this.currentDate = CONFIG.getDayDate(new Date());
 					this.updateUI();
+					this.pullFromServer();
 				});
 
 				// Date Input
