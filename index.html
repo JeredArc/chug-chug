@@ -223,6 +223,10 @@
 
 		.day.today .day-date, .day.today .day-sum {
 			color: var(--water-blue);
+		}
+
+		/* Day the date/time in the input falls on (usually today) */
+		.day.entry-day .day-date, .day.entry-day .day-sum {
 			font-weight: bold;
 		}
 
@@ -1764,8 +1768,12 @@
 			createDayElement(date) {
 				const dayDiv = document.createElement('div');
 				dayDiv.className = 'day';
+				dayDiv.dataset.dayTime = String(date.getTime());
 				if (CONFIG.isToday(date)) {
 					dayDiv.classList.add('today');
+				}
+				if (this.isEntryDay(date)) {
+					dayDiv.classList.add('entry-day');
 				}
 				
 				// Date
@@ -1926,6 +1934,19 @@
 				});
 			}
 			
+			// true if the input's date/time falls on this day date (respecting DAY_START_HOUR)
+			isEntryDay(date) {
+				const dayDate = new Date(date);
+				dayDate.setHours(0, 0, 0, 0);
+				return CONFIG.getDayDate(this.entryDate).getTime() === dayDate.getTime();
+			}
+
+			updateEntryDayHighlight() {
+				document.querySelectorAll('.day').forEach(dayDiv => {
+					dayDiv.classList.toggle('entry-day', this.isEntryDay(new Date(Number(dayDiv.dataset.dayTime))));
+				});
+			}
+
 			updateDateTimeInput() {
 				const input = document.getElementById('datetime');
 				const resetButton = document.getElementById('datetimeReset');
@@ -1933,6 +1954,7 @@
 				input.value = this.formatDateTime(this.entryDate);
 				resetButton.classList.toggle('hidden', !this.entryDateIsSet);
 				nowLabel.classList.toggle('hidden', this.entryDateIsSet);
+				this.updateEntryDayHighlight();
 			}
 
 			setEntryDateFromDay(dayDate) {
