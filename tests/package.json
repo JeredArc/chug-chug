@@ -1,0 +1,13 @@
+{
+  "name": "chug-chug-tests",
+  "private": true,
+  "description": "End-to-end tests for chug-chug (not part of the deployed app)",
+  "scripts": {
+    "test": "node suite.js",
+    "test:real": "node real-server.js",
+    "mock": "node mock-restheart.js"
+  },
+  "devDependencies": {
+    "playwright": "^1.63.0"
+  }
+}
