@@ -779,6 +779,23 @@
 				return 1 + Math.round(((d - week1) / 86400000 - 3 + (week1.getDay() + 6) % 7) / 7);
 			},
 
+			// Year the week number belongs to (differs from the calendar year around New Year)
+			getWeekYear: (date) => {
+				const d = new Date(date);
+				d.setDate(d.getDate() + 1); /* same Sunday-start shift as getWeekNumber() */
+				d.setHours(0, 0, 0, 0);
+				d.setDate(d.getDate() + 3 - (d.getDay() + 6) % 7);
+				return d.getFullYear();
+			},
+
+			// Sunday 00:00 of the week containing date
+			getWeekStart: (date) => {
+				const d = new Date(date);
+				d.setHours(0, 0, 0, 0);
+				d.setDate(d.getDate() - d.getDay());
+				return d;
+			},
+
 			// Date Handling
 			getDayDate: (date) => {
 				// If it's before 4 AM, consider it part of the previous day
@@ -885,6 +902,11 @@
 					// Check if day has changed (considering 4 AM cutoff)
 					const newToday = CONFIG.getDayDate(new Date());
 					if (newToday.getTime() !== this.today.getTime()) {
+						// Follow the new day if the current week was shown
+						if (CONFIG.getWeekStart(this.currentDate).getTime() === CONFIG.getWeekStart(this.today).getTime()) {
+							this.currentDate = new Date(newToday);
+							this.pullFromServer();
+						}
 						this.today = newToday;
 						this.updateUI();
 					}
@@ -1574,7 +1596,9 @@
 			getDayEntries(date) {
 				const strippedDate = new Date(date);
 				strippedDate.setHours(0, 0, 0, 0);
-				const entries = [...this.getEntries(strippedDate), ...this.getEntries(new Date(strippedDate.getTime() + 86400000))];
+				const nextDay = new Date(strippedDate);
+				nextDay.setDate(nextDay.getDate() + 1); // not +24h: DST days have 23 or 25 hours
+				const entries = [...this.getEntries(strippedDate), ...this.getEntries(nextDay)];
 				return entries.filter(entry => CONFIG.getDayDate(new Date(entry.time)).getTime() === strippedDate.getTime());
 			}
 
@@ -1715,21 +1739,16 @@
 			
 			updateWeekDisplay() {
 				const week = CONFIG.getWeekNumber(this.currentDate);
-				document.getElementById('currentWeek').classList.toggle('disabled', week === CONFIG.getWeekNumber(CONFIG.getDayDate(new Date())));
+				const isCurrentWeek = CONFIG.getWeekStart(this.currentDate).getTime() === CONFIG.getWeekStart(CONFIG.getDayDate(new Date())).getTime();
+				document.getElementById('currentWeek').classList.toggle('disabled', isCurrentWeek);
 				document.getElementById('currentWeek').textContent = 
-					`KW ${week}/${this.currentDate.getFullYear()}`;
+					`KW ${week}/${CONFIG.getWeekYear(this.currentDate)}`;
 			}
 			
 			updateNavigationState() {
 				const now = CONFIG.getDayDate(new Date());
-				const currentWeek = CONFIG.getWeekNumber(now);
-				const selectedWeek = CONFIG.getWeekNumber(this.currentDate);
-				const currentYear = now.getFullYear();
-				const selectedYear = this.currentDate.getFullYear();
-				
 				document.getElementById('nextWeek').disabled = 
-					(selectedYear > currentYear) || 
-					(selectedYear === currentYear && selectedWeek >= currentWeek);
+					CONFIG.getWeekStart(this.currentDate).getTime() >= CONFIG.getWeekStart(now).getTime();
 			}
 			
 			updateDaysList() {
@@ -1999,7 +2018,10 @@
 				} else {
 					day = parts[0];
 					month = parts[1];
-					year = parts[2];
+					year = Number(parts[2]);
+					if (year < 100) {
+						year += 2000;
+					}
 					hours = parts[3];
 					minutes = parts[4];
 				}
@@ -2119,7 +2141,7 @@
 				} else if (value.match(/[0-9]/)) {
 					if (!isAtMax) {
 						if (formattedFull.slice(0, this.cursorIndex) === '0') {
-							this.currentAmount = value;
+							this.currentAmount = Number(value);
 							this.cursorIndex = 1;
 						} else {
 							this.currentAmount = parseFloat(formattedFull.slice(0, this.cursorIndex) + value);
