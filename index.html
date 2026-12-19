@@ -533,6 +533,119 @@
 		.amount-display-remaining, .amount-display-unit.grey {
 			color: #999;
 		}
+		/* Sync settings dialog */
+		.settings-overlay {
+			position: fixed;
+			inset: 0;
+			z-index: 2000;
+			display: flex;
+			align-items: flex-start; /* top-aligned: the iOS keyboard does not cover the fields */
+			justify-content: center;
+			padding: calc(env(safe-area-inset-top) + 24px) 16px calc(env(safe-area-inset-bottom) + 24px);
+			background: rgba(0, 0, 0, 0.35);
+			overflow-y: auto;
+			-webkit-overflow-scrolling: touch;
+			overscroll-behavior: contain;
+		}
+		.settings-overlay.hidden {
+			display: none;
+		}
+		.settings-dialog {
+			width: 100%;
+			max-width: 400px;
+			padding: 20px;
+			border-radius: 16px;
+			background: #fff;
+			box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
+			display: flex;
+			flex-direction: column;
+			gap: 14px;
+		}
+		.settings-title {
+			font-size: 18px;
+			font-weight: 600;
+		}
+		.settings-errors {
+			max-height: 30vh;
+			overflow-y: auto;
+			padding: 10px 12px;
+			border-radius: 10px;
+			background: #fff0f0;
+			color: #b00020;
+			font-size: 13px;
+			line-height: 1.4;
+			word-break: break-word;
+			user-select: text;
+			-webkit-user-select: text;
+		}
+		.settings-errors.hidden {
+			display: none;
+		}
+		.settings-field {
+			display: flex;
+			flex-direction: column;
+			gap: 6px;
+			font-size: 14px;
+			color: #555;
+		}
+		.settings-field input {
+			width: 100%;
+			padding: 12px 14px;
+			font-size: 16px; /* >= 16px: iOS does not zoom in on focus */
+			color: #000;
+			border: 1px solid var(--water-blue-light);
+			border-radius: 10px;
+			background: #fff;
+			-webkit-appearance: none;
+			appearance: none;
+			user-select: text;
+			-webkit-user-select: text;
+		}
+		.settings-field input:focus {
+			outline: none;
+			border-color: var(--water-blue);
+			box-shadow: 0 0 0 3px var(--water-blue-very-light);
+		}
+		.settings-hint {
+			font-size: 12px;
+			color: #888;
+		}
+		.settings-message {
+			font-size: 13px;
+			color: #b00020;
+		}
+		.settings-message:empty {
+			display: none;
+		}
+		.settings-actions {
+			display: flex;
+			gap: 10px;
+			justify-content: flex-end;
+			margin-top: 4px;
+		}
+		.settings-actions button {
+			min-height: 44px;
+			padding: 0 18px;
+			border-radius: 10px;
+			border: solid 1px var(--water-blue-light);
+			background: color-mix(in srgb, var(--water-blue-light), white 94%);
+			color: var(--water-blue);
+			font-size: 16px;
+		}
+		.settings-actions button[type="submit"] {
+			background: var(--water-blue);
+			border-color: var(--water-blue);
+			color: #fff;
+			font-weight: 600;
+		}
+		.settings-actions button[type="submit"].hover {
+			background: color-mix(in srgb, var(--water-blue), black 15%);
+		}
+		@media screen and (hover: hover) and (pointer: fine) {
+			.settings-actions button[type="submit"]:hover {
+				background: color-mix(in srgb, var(--water-blue), black 15%);
+			}
+		}
 	</style>
 </head>
 <body>
@@ -633,6 +746,31 @@
 				</div>
 			</div>
 		</div>
+	</div>
+
+	<div class="settings-overlay hidden" id="settingsOverlay">
+		<form class="settings-dialog" id="settingsForm" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" autocomplete="on" novalidate>
+			<div class="settings-title" id="settingsTitle">Sync-Einstellungen</div>
+			<div class="settings-errors hidden" id="settingsErrors"></div>
+			<label class="settings-field">
+				Server-URL
+				<input type="text" name="url" id="settingsServer" inputmode="url" autocomplete="url" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next" placeholder="https://restheart.example.com">
+			</label>
+			<label class="settings-field">
+				Benutzer
+				<input type="text" name="username" id="settingsUsername" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">
+				<span class="settings-hint">Die Datenbank heißt wie der Benutzer.</span>
+			</label>
+			<label class="settings-field">
+				Passwort
+				<input type="password" name="password" id="settingsPassword" autocomplete="current-password" enterkeyhint="done">
+			</label>
+			<div class="settings-message" id="settingsMessage"></div>
+			<div class="settings-actions">
+				<button type="button" id="settingsCancel">Abbrechen</button>
+				<button type="submit" id="settingsSave">Speichern</button>
+			</div>
+		</form>
 	</div>
 
 	<script>
@@ -877,7 +1015,7 @@
 				this.entryDateIsSet = false;
 				this.currentAmount = this.getLastAmount();
 				this.cursorIndex = this.currentAmount ? CONFIG.formatAmount(this.currentAmount).length : 0;
-				this.ensureSyncSettings();
+				this.installSettingsDialog();
 				
 				// Load and cleanup data
 				this.cleanup();
@@ -885,6 +1023,7 @@
 				// Initialize UI
 				this.initializeUI();
 				this.initializeSync();
+				this.ensureSyncSettings();
 				
 				// Start time update
 				this.startTimeUpdate();
@@ -982,43 +1121,92 @@
 				this.lastEnsureCollectionAt = 0;
 			}
 
-			promptSyncSettings(existingSettings = null) {
-				const current = existingSettings || {};
-				const url = prompt('RESTHeart server URL (e.g. https://restheart.example.com)', current.server || '');
-				if (url === null) {
-					return null;
+			// Returns { settings } or { error } for the values entered in the dialog
+			normalizeSyncSettings(url, username, password) {
+				let server = String(url || '').trim().replace(/\/+$/, '');
+				if (server && !/^https?:\/\//i.test(server)) {
+					server = `https://${server}`;
 				}
-				const username = prompt('RESTHeart username', current.username || '');
-				if (username === null) {
-					return null;
+				const user = String(username || '').trim();
+				if (!server || !user || !password) {
+					return { error: 'Bitte Server-URL, Benutzer und Passwort angeben.' };
 				}
-				const password = prompt('RESTHeart password', current.password || '');
-				if (password === null) {
-					return null;
+				try {
+					new URL(server);
+				} catch (e) {
+					return { error: 'Die Server-URL ist ungültig.' };
 				}
-				let trimmedUrl = url.trim().replace(/\/+$/, '');
-				if (trimmedUrl && !/^https?:\/\//i.test(trimmedUrl)) {
-					trimmedUrl = `https://${trimmedUrl}`;
+				return { settings: { server, username: user, password } };
+			}
+
+			installSettingsDialog() {
+				const overlay = document.getElementById('settingsOverlay');
+				const form = document.getElementById('settingsForm');
+				form.addEventListener('submit', (e) => {
+					e.preventDefault();
+					const result = this.normalizeSyncSettings(
+						document.getElementById('settingsServer').value,
+						document.getElementById('settingsUsername').value,
+						document.getElementById('settingsPassword').value
+					);
+					if (result.error) {
+						document.getElementById('settingsMessage').textContent = result.error;
+						return;
+					}
+					this.saveSyncSettings(result.settings);
+					this.closeSettingsDialog();
+					this.initializeSync(true);
+				});
+				document.getElementById('settingsCancel').addEventListener('click', () => {
+					this.closeSettingsDialog();
+				});
+				overlay.addEventListener('click', (e) => {
+					if (e.target === overlay) {
+						this.closeSettingsDialog();
+					}
+				});
+				document.addEventListener('keydown', (e) => {
+					if (e.key === 'Escape' && this.isSettingsDialogOpen()) {
+						this.closeSettingsDialog();
+					}
+				});
+			}
+
+			isSettingsDialogOpen() {
+				return !document.getElementById('settingsOverlay').classList.contains('hidden');
+			}
+
+			openSettingsDialog() {
+				const current = this.syncSettings || {};
+				document.getElementById('settingsServer').value = current.server || '';
+				document.getElementById('settingsUsername').value = current.username || '';
+				document.getElementById('settingsPassword').value = current.password || '';
+				document.getElementById('settingsMessage').textContent = '';
+				const errors = this.consumeSyncErrors();
+				const errorsDiv = document.getElementById('settingsErrors');
+				errorsDiv.textContent = errors.length ? `Sync-Fehler:\n${errors.join('\n')}` : '';
+				errorsDiv.style.whiteSpace = 'pre-line';
+				errorsDiv.classList.toggle('hidden', !errors.length);
+				document.getElementById('settingsOverlay').classList.remove('hidden');
+				// Desktop only: on iOS a focus without a direct tap would not open the keyboard anyway
+				if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+					const firstEmpty = ['settingsServer', 'settingsUsername', 'settingsPassword']
+						.map(id => document.getElementById(id))
+						.find(input => !input.value);
+					(firstEmpty || document.getElementById('settingsSave')).focus();
 				}
-				const trimmedUsername = username.trim();
-				if (!trimmedUrl || !trimmedUsername || !password) {
-					alert('RESTHeart settings were not saved. Please provide URL, username, and password.');
-					return null;
+			}
+
+			closeSettingsDialog() {
+				if (document.activeElement && document.activeElement.blur) {
+					document.activeElement.blur(); // closes the iOS keyboard
 				}
-				return {
-					server: trimmedUrl,
-					username: trimmedUsername,
-					password: password
-				};
+				document.getElementById('settingsOverlay').classList.add('hidden');
 			}
 
 			ensureSyncSettings() {
-				if (this.syncSettings) {
-					return;
-				}
-				const settings = this.promptSyncSettings();
-				if (settings) {
-					this.saveSyncSettings(settings);
+				if (!this.syncSettings) {
+					this.openSettingsDialog();
 				}
 			}
 
@@ -1689,16 +1877,7 @@
 				});
 
 				document.getElementById('editSettings').addEventListener('click', () => {
-					if (this.syncErrors.length) {
-						const errors = this.consumeSyncErrors();
-						alert(`Sync errors:\n\n${errors.join('\n')}`);
-						return;
-					}
-					const settings = this.promptSyncSettings(this.syncSettings);
-					if (settings) {
-						this.saveSyncSettings(settings);
-						this.initializeSync(true);
-					}
+					this.openSettingsDialog(); // also shows pending sync errors
 				});
 				document.getElementById('syncDebug').addEventListener('click', () => {
 					this.showSyncDebugInfo();
