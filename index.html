@@ -645,7 +645,7 @@
 		globalThis.addAmountToRestHeart = async (amount, type) => {
 			const SETUP = {
 				// Everything runtime-specific that is not part of standard app CONFIG.
-				RESTHEART_COLLECTION_URL: 'https://example.tld/chugchug/entries',
+				RESTHEART_URL: 'https://restheart.example.com', // database = username, collection = entries
 				RESTHEART_USERNAME: 'USERNAME',
 				RESTHEART_PASSWORD: 'PASSWORD',
 				DEFAULT_TYPE: 'filled'
@@ -660,10 +660,11 @@
 				throw new Error("Type must be 'filled' or 'drunk'.");
 			}
 
-			const collectionUrl = String(SETUP.RESTHEART_COLLECTION_URL || '').trim().replace(/\/+$/, '');
-			if (!collectionUrl || !SETUP.RESTHEART_USERNAME || !SETUP.RESTHEART_PASSWORD) {
-				throw new Error('Incomplete SETUP: RESTHEART_COLLECTION_URL/RESTHEART_USERNAME/RESTHEART_PASSWORD required.');
+			const serverUrl = String(SETUP.RESTHEART_URL || '').trim().replace(/\/+$/, '');
+			if (!serverUrl || !SETUP.RESTHEART_USERNAME || !SETUP.RESTHEART_PASSWORD) {
+				throw new Error('Incomplete SETUP: RESTHEART_URL/RESTHEART_USERNAME/RESTHEART_PASSWORD required.');
 			}
+			const collectionUrl = `${serverUrl}/${encodeURIComponent(SETUP.RESTHEART_USERNAME)}/entries`;
 
 			let encodedAuth = '';
 			if (typeof btoa === 'function') {
@@ -691,10 +692,11 @@
 			};
 
 			try {
-				const response = await fetch(`${collectionUrl}/${encodeURIComponent(id)}`, {
+				const response = await fetch(`${collectionUrl}/${encodeURIComponent(id)}?wm=upsert`, {
 					method: 'PUT',
 					headers: {
 						'Authorization': `Basic ${encodedAuth}`,
+						'No-Auth-Challenge': 'true',
 						'Content-Type': 'application/json'
 					},
 					body: JSON.stringify(doc)
@@ -725,6 +727,8 @@
 			RECENT_ENTRY_FADE_MS: 8000,
 			RESTHEART_SETTINGS_KEY: 'restheart_settings',
 			RESTHEART_PAGE_SIZE: 1000,
+			RESTHEART_COLLECTION: 'entries', // database name = username
+			RESTHEART_ENSURE_RETRY_MS: 30000,
 			PENDING_OPS_KEY: 'chug_pending_ops',
 			STORAGE_VERSION_KEY: 'chug_storage_version',
 			STORAGE_VERSION: '2-restheart',
@@ -841,7 +845,7 @@
 				this.flushInFlight = false;
 				this.flushPending = false;
 				this.localChangeSeq = 0;
-				this.collectionCreateAttempted = false;
+				this.lastEnsureCollectionAt = 0;
 				this.lifecycleListenersInstalled = false;
 				this.globalErrorListenersInstalled = false;
 				this.syncSuccessIndicatorTimeout = null;
@@ -955,10 +959,18 @@
 						return null;
 					}
 					const parsed = JSON.parse(raw);
-					if (!parsed.url || !parsed.username || !parsed.password) {
+					if (!parsed.server && parsed.url) {
+						// earlier format stored the full collection URL
+						try {
+							parsed.server = new URL(parsed.url).origin;
+						} catch (e) {
+							return null;
+						}
+					}
+					if (!parsed.server || !parsed.username || !parsed.password) {
 						return null;
 					}
-					return parsed;
+					return { server: parsed.server, username: parsed.username, password: parsed.password };
 				} catch (e) {
 					return null;
 				}
@@ -967,12 +979,12 @@
 			saveSyncSettings(settings) {
 				localStorage.setItem(CONFIG.RESTHEART_SETTINGS_KEY, JSON.stringify(settings));
 				this.syncSettings = settings;
-				this.collectionCreateAttempted = false;
+				this.lastEnsureCollectionAt = 0;
 			}
 
 			promptSyncSettings(existingSettings = null) {
 				const current = existingSettings || {};
-				const url = prompt('RESTHeart collection URL (e.g. https://host/chugchug/entries)', current.url || '');
+				const url = prompt('RESTHeart server URL (e.g. https://restheart.example.com)', current.server || '');
 				if (url === null) {
 					return null;
 				}
@@ -984,14 +996,17 @@
 				if (password === null) {
 					return null;
 				}
-				const trimmedUrl = url.trim().replace(/\/+$/, '');
+				let trimmedUrl = url.trim().replace(/\/+$/, '');
+				if (trimmedUrl && !/^https?:\/\//i.test(trimmedUrl)) {
+					trimmedUrl = `https://${trimmedUrl}`;
+				}
 				const trimmedUsername = username.trim();
 				if (!trimmedUrl || !trimmedUsername || !password) {
 					alert('RESTHeart settings were not saved. Please provide URL, username, and password.');
 					return null;
 				}
 				return {
-					url: trimmedUrl,
+					server: trimmedUrl,
 					username: trimmedUsername,
 					password: password
 				};
@@ -1007,11 +1022,17 @@
 				}
 			}
 
-			getCollectionUrl() {
-				if (!this.syncSettings || !this.syncSettings.url) {
+			// Database is named like the user: <server>/<username>/entries
+			getDatabaseUrl() {
+				if (!this.syncSettings || !this.syncSettings.server) {
 					return '';
 				}
-				return this.syncSettings.url.trim().replace(/\/+$/, '');
+				return `${this.syncSettings.server.trim().replace(/\/+$/, '')}/${encodeURIComponent(this.syncSettings.username)}`;
+			}
+
+			getCollectionUrl() {
+				const databaseUrl = this.getDatabaseUrl();
+				return databaseUrl ? `${databaseUrl}/${CONFIG.RESTHEART_COLLECTION}` : '';
 			}
 
 			getDocumentUrl(id) {
@@ -1031,6 +1052,7 @@
 					cache: 'no-store',
 					headers: {
 						'Authorization': this.getAuthHeader(),
+						'No-Auth-Challenge': 'true', // no browser login popup on wrong credentials
 						...(options.headers || {})
 					}
 				});
@@ -1293,25 +1315,42 @@
 				});
 			}
 
-			async tryCreateCollection() {
-				if (this.collectionCreateAttempted) {
-					return;
+			// Creates database and collection if missing. Returns true if the collection exists afterwards.
+			async ensureCollection() {
+				const now = Date.now();
+				if (now - this.lastEnsureCollectionAt < CONFIG.RESTHEART_ENSURE_RETRY_MS) {
+					return false;
 				}
-				this.collectionCreateAttempted = true;
+				this.lastEnsureCollectionAt = now;
+				const create = (url) => this.restFetch(url, {
+					method: 'PUT',
+					headers: { 'Content-Type': 'application/json' },
+					body: '{}'
+				});
 				try {
-					const response = await this.restFetch(this.getCollectionUrl(), {
-						method: 'PUT',
-						headers: { 'Content-Type': 'application/json' },
-						body: '{}'
-					});
-					if (response.ok) {
-						this.addSyncDebugEvent('collection created');
-						this.pullPending = true;
-					} else {
-						this.addSyncError(`Collection not found and could not be created (HTTP ${response.status})`);
+					const check = await this.restFetch(this.getCollectionUrl(), { method: 'GET' });
+					if (check.ok) {
+						return true;
 					}
+					const dbCheck = await this.restFetch(this.getDatabaseUrl(), { method: 'GET' });
+					if (dbCheck.status === 404) {
+						const dbResponse = await create(this.getDatabaseUrl());
+						if (!dbResponse.ok) {
+							this.addSyncError(`Database could not be created (HTTP ${dbResponse.status})`);
+							return false;
+						}
+						this.addSyncDebugEvent('database created');
+					}
+					const collResponse = await create(this.getCollectionUrl());
+					if (!collResponse.ok) {
+						this.addSyncError(`Collection could not be created (HTTP ${collResponse.status})`);
+						return false;
+					}
+					this.addSyncDebugEvent('collection created');
+					return true;
 				} catch (e) {
-					this.addSyncError(`Collection not found and could not be created (${e.message || 'network error'})`);
+					this.addSyncError(`Collection could not be created (${e.message || 'network error'})`);
+					return false;
 				}
 			}
 
@@ -1341,7 +1380,9 @@
 					if (response.status === 404) {
 						this.syncDebug.pullHttp404++;
 						this.setSyncDebugError('pull 404 (collection missing?)');
-						await this.tryCreateCollection();
+						if (await this.ensureCollection()) {
+							this.pullPending = true;
+						}
 						return;
 					}
 					if (!response.ok) {
@@ -1454,11 +1495,15 @@
 						this.syncDebug.opAttempts++;
 						let response;
 						if (op.op === 'put') {
-							response = await this.restFetch(this.getDocumentUrl(op.id), {
+							const put = () => this.restFetch(`${this.getDocumentUrl(op.id)}?wm=upsert`, {
 								method: 'PUT',
 								headers: { 'Content-Type': 'application/json' },
 								body: JSON.stringify(op.doc)
 							});
+							response = await put();
+							if (response.status === 404 && await this.ensureCollection()) {
+								response = await put();
+							}
 						} else {
 							response = await this.restFetch(this.getDocumentUrl(op.id), { method: 'DELETE' });
 						}
